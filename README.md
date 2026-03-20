@@ -62,7 +62,7 @@ mg-fi/
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/mg-fi.git
+git clone https://github.com/mangalam-gaud/mg-fi.git
 cd mg-fi
 ```
 
