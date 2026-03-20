@@ -1,0 +1,4 @@
+# mg-fi Python Dependencies
+# Install with: pip install -r requirements.txt
+
+rich>=13.7.0

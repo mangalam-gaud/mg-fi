@@ -1,0 +1,462 @@
+================================================================================
+                    MG-FI — Automated Wireless Security Auditing Suite
+                                      USER MANUAL
+                                       v1.0.0
+================================================================================
+
+FOR AUTHORISED PENETRATION TESTING AND EDUCATIONAL USE ONLY.
+Do NOT use this tool on networks you do not own or have explicit written
+permission to test. Unauthorised use is illegal.
+
+================================================================================
+TABLE OF CONTENTS
+================================================================================
+
+  1.  Requirements
+  2.  Installation
+  3.  Project Structure
+  4.  Running the Tool
+  5.  Step-by-Step Walkthrough
+        5.1  Pre-Flight Checks
+        5.2  Interface Selection
+        5.3  MAC Randomization
+        5.4  Monitor Mode
+        5.5  Network Discovery Scan (60 Seconds)
+        5.6  Target Selection (15 Seconds)
+        5.7  Attack Loop (15 Minutes per Target)
+              Phase 1 — Bully (WPS)
+              Phase 2 — Reaver (WPS)
+              Phase 3 — Handshake Capture
+        5.8  Cracking Phase
+        5.9  Results & Cleanup
+  6.  Mid-Attack Controls (Ctrl+C Menu)
+  7.  Wordlist Guide
+  8.  Output Files
+  9.  Troubleshooting
+  10. Frequently Asked Questions
+
+
+================================================================================
+1. REQUIREMENTS
+================================================================================
+
+  Operating System : Ubuntu 20.04+ or Kali Linux (recommended)
+  Privileges       : Must be run as root (sudo)
+  Python           : Python 3.8 or higher
+  Hardware         : A wireless adapter that supports monitor mode and
+                     packet injection (e.g. Alfa AWUS036ACS)
+
+  Required System Tools (installed via apt):
+    - aircrack-ng   (includes airodump-ng, aireplay-ng, airmon-ng)
+    - bully
+    - reaver
+    - hashcat
+    - hcxtools       (includes hcxdumptool)
+
+  Required Python Package:
+    - rich
+
+
+================================================================================
+2. INSTALLATION
+================================================================================
+
+  Step 1 — Install system tools:
+
+    sudo apt update
+    sudo apt install aircrack-ng bully reaver hashcat hcxtools -y
+
+  Step 2 — Install Python dependency:
+
+    pip install rich
+
+  Step 3 — Navigate to the mg-fi folder:
+
+    cd /path/to/mg-fi
+
+  Step 4 — Verify mg_pass.txt exists:
+
+    ls mg_pass.txt
+
+    If it is missing, create it with at least one password per line:
+
+      echo "password123" > mg_pass.txt
+
+  That's it. No build step required.
+
+
+================================================================================
+3. PROJECT STRUCTURE
+================================================================================
+
+  mg-fi/
+  |
+  |-- main.py                <-- Entry point. Run this file.
+  |-- mg_pass.txt            <-- Default password wordlist.
+  |-- requirements.txt       <-- Python dependencies.
+  |
+  |-- core/
+  |   |-- utils.py           <-- Root check, dependency scan, MAC change,
+  |   |                          monitor mode, cleanup.
+  |   |-- scanner.py         <-- Network discovery and target selection.
+  |   `-- attack_manager.py  <-- Attack loop and cracking logic.
+  |
+  |-- ui/
+  |   `-- display.py         <-- All Rich TUI panels, tables, and progress bars.
+  |
+  |-- captures/              <-- Created automatically. Stores .cap files.
+  `-- logs/
+      `-- cracked.json       <-- Created automatically. Stores cracked passwords.
+
+
+================================================================================
+4. RUNNING THE TOOL
+================================================================================
+
+  ALWAYS run with sudo:
+
+    sudo python3 main.py
+
+  You will be guided through every step automatically. The tool does NOT
+  require any command-line arguments.
+
+
+================================================================================
+5. STEP-BY-STEP WALKTHROUGH
+================================================================================
+
+  -------------------------------
+  5.1 PRE-FLIGHT CHECKS
+  -------------------------------
+
+  When you launch mg-fi, it first:
+    - Verifies you are running as root (exits if not).
+    - Scans for all required tools and displays a coloured table:
+        [GREEN]  Found     -- tool is installed and ready.
+        [RED]    Missing   -- tool not found; install it before continuing.
+
+  If any tool is missing, you will be asked:
+    "Continue anyway? [y/N]:"
+
+  Typing "y" lets you continue (some attack phases may be skipped).
+  Pressing Enter or typing "n" exits the tool.
+
+  -------------------------------
+  5.2 INTERFACE SELECTION
+  -------------------------------
+
+  mg-fi uses "iw dev" to detect your wireless interfaces automatically.
+
+    - If only ONE interface is found, it is selected automatically.
+    - If MULTIPLE interfaces are found, a numbered table is shown and
+      you will be prompted to type the number (1, 2, 3, ...) of the
+      adapter you want to use.
+
+  Example:
+    # | Interface
+    1 | wlan0
+    2 | wlan1
+    Select interface (1-2): 2
+
+  TIP: Use the adapter that supports monitor mode and injection.
+
+  -------------------------------
+  5.3 MAC RANDOMIZATION
+  -------------------------------
+
+  mg-fi automatically generates a random MAC address and applies it to
+  your interface using "ip link". This helps hide your adapter's identity
+  during the audit.
+
+    - No external tools (like macchanger) are needed.
+    - The new MAC address is shown on screen.
+    - If your driver does not support MAC changes, a warning is shown
+      and the tool continues with your original MAC.
+
+  -------------------------------
+  5.4 MONITOR MODE
+  -------------------------------
+
+  mg-fi checks whether your interface is already in monitor mode.
+
+    - If YES  : The existing monitor interface is used as-is.
+    - If NO   : "airmon-ng check kill" is run first (stops interfering
+                processes like NetworkManager and wpa_supplicant), then
+                "airmon-ng start <interface>" is run.
+
+  The new monitor interface name is detected automatically.
+  Common examples: wlan0 -> wlan0mon, wlp6s0 -> wlp6s0mon.
+
+  -------------------------------
+  5.5 NETWORK DISCOVERY SCAN (60 SECONDS)
+  -------------------------------
+
+  mg-fi runs airodump-ng on all channels for 60 seconds.
+
+    - A progress bar counts down the 60 seconds.
+    - Press Ctrl+C at any time to STOP THE SCAN EARLY and immediately
+      proceed to target selection with whatever was captured so far.
+
+  After the scan, a table of discovered networks is shown:
+
+    # | ESSID        | BSSID             | CH | ENC  | PWR
+    1 | HomeNetwork  | AA:BB:CC:DD:EE:FF | 6  | WPA2 | -54
+    2 | OfficeWifi   | 11:22:33:44:55:66 | 11 | WPA2 | -72
+    3 |              | 77:88:99:AA:BB:CC | 1  | WPA  | -80
+
+  PWR (signal strength) colour guide:
+    GREEN  : Strong signal  (-50 dBm or better)
+    YELLOW : Medium signal  (-51 to -70 dBm)
+    RED    : Weak signal    (below -70 dBm)
+
+  NOTE: A blank ESSID means the network is hidden (not broadcasting its name).
+
+  -------------------------------
+  5.6 TARGET SELECTION (15 SECONDS)
+  -------------------------------
+
+  After the scan, you have 15 seconds to type your selection.
+
+    To attack specific targets:
+      Type the numbers separated by spaces, e.g.   1 3
+
+    To attack all targets:
+      Type "all" or just press Enter
+
+    If the 15-second timer expires with no input:
+      ALL targets are selected automatically.
+
+  -------------------------------
+  5.7 ATTACK LOOP (15 MINUTES PER TARGET)
+  -------------------------------
+
+  For each selected target, mg-fi runs three 5-minute attack phases in order.
+  If any phase succeeds, the remaining phases are skipped for that target.
+
+  Before the loop starts, you are prompted for a wordlist path (see 5.8).
+
+  ~~~~ Phase 1 — Bully (WPS Brute-Force) ~~~~
+
+    Command used : bully <monitor_iface> -b <BSSID> -c <CH> -d -v 3
+    Timeout      : 5 minutes (300 seconds)
+    Success      : Bully outputs the WPS PIN and WPA PSK.
+    On success   : Password is logged, target is skipped.
+    On timeout   : Move to Phase 2.
+
+    WPS attacks work when the target router has WPS enabled.
+    Many modern routers have WPS disabled or locked after failed attempts.
+
+  ~~~~ Phase 2 — Reaver (WPS Brute-Force Fallback) ~~~~
+
+    Command used : reaver -i <monitor_iface> -b <BSSID> -c <CH> -vv -K 1
+    Timeout      : 5 minutes (300 seconds)
+    Success      : Reaver outputs the WPA PSK.
+    On success   : Password is logged, target is skipped.
+    On timeout   : Move to Phase 3.
+
+    -K 1 enables the Pixie Dust attack (faster than full PIN brute-force).
+
+  ~~~~ Phase 3 — Handshake Capture ~~~~
+
+    This phase uses two tools together:
+
+    airodump-ng  : Listens on the target's channel and writes a .cap file.
+    aireplay-ng  : Sends deauthentication frames every 30 seconds to force
+                   clients to reconnect (which triggers a WPA handshake).
+
+    Timeout      : 5 minutes (300 seconds)
+    Success      : A valid WPA handshake is captured in the .cap file.
+    Location     : Saved to captures/<ESSID>_<BSSID>_<Timestamp>/handshake-01.cap
+
+    IMPORTANT: At least ONE active client must be connected to the target
+    router for a handshake to be captured.
+
+  -------------------------------
+  5.8 CRACKING PHASE
+  -------------------------------
+
+  Before the attack loop begins, you are asked:
+
+    "Enter custom wordlist path (Default: mg_pass.txt) [30s]:"
+
+    - Type a full path to your wordlist (e.g. /usr/share/wordlists/rockyou.txt)
+      and press Enter, OR
+    - Wait 30 seconds (or press Enter immediately) to use mg_pass.txt.
+
+  Once a handshake is captured, aircrack-ng is run against it with the
+  selected wordlist. A live progress bar shows:
+
+    [=======>    ] 45.2%  | 1234 k/s  | 03:12 remaining
+
+    Column 1 : Progress bar and percentage of wordlist tested.
+    Column 2 : Cracking speed in thousands of keys per second.
+    Column 3 : Countdown timer (5-minute max crack window).
+
+  If the password is found:
+    - A SUCCESS panel is shown with ESSID, BSSID, and the PASSWORD.
+    - The result is saved to logs/cracked.json.
+
+  If not found in time:
+    - A FAILED panel is shown for that target.
+
+  -------------------------------
+  5.9 RESULTS & CLEANUP
+  -------------------------------
+
+  mg-fi automatically cleans up on exit, regardless of how you exit
+  (normal finish, Ctrl+C, or error):
+
+    1. "airmon-ng stop <monitor_interface>" is run to disable monitor mode.
+    2. "systemctl restart NetworkManager" restores your internet connection.
+
+  Successful cracks are saved to:   logs/cracked.json
+  Captured handshakes are saved to: captures/<name>/handshake-01.cap
+
+
+================================================================================
+6. MID-ATTACK CONTROLS (CTRL+C MENU)
+================================================================================
+
+  If you press Ctrl+C DURING an attack phase (Bully, Reaver, or Handshake),
+  the attack is paused and this menu appears:
+
+    +---------------------------+
+    |  Attack Interrupted       |
+    |  [s] Skip this target     |
+    |  [e] Exit & cleanup       |
+    |  [c] Continue attack      |
+    +---------------------------+
+    Choice [s/e/c]:
+
+  s — Skip the current target and move to the next one.
+  e — Stop everything, run cleanup, and exit the tool.
+  c — Resume the current attack phase from where it stopped.
+
+  Pressing Ctrl+C OUTSIDE of an attack phase (e.g. during the scan)
+  will stop the scan early and proceed to target selection.
+
+
+================================================================================
+7. WORDLIST GUIDE
+================================================================================
+
+  mg_pass.txt (built-in default):
+    A small list of ~80 common passwords included with mg-fi.
+    Suitable for a quick check, but has a very low success rate on
+    properly secured networks.
+
+  Recommended wordlists for better results:
+
+    rockyou.txt (most popular, ~14 million passwords):
+      Location on Kali : /usr/share/wordlists/rockyou.txt.gz
+      Unzip first      : sudo gzip -d /usr/share/wordlists/rockyou.txt.gz
+
+    SecLists (comprehensive collection):
+      sudo apt install seclists
+      Location : /usr/share/seclists/Passwords/
+
+  Custom wordlist tips:
+    - One password per line, plain text (.txt), UTF-8 encoding.
+    - Sort the list by most-likely first for faster results.
+    - Larger wordlists will take longer but improve success rates.
+    - aircrack-ng can also use GPU acceleration via hashcat for speed.
+
+
+================================================================================
+8. OUTPUT FILES
+================================================================================
+
+  logs/cracked.json
+  -----------------
+  A JSON array that grows each time a password is cracked.
+  Example entry:
+
+    {
+      "BSSID"    : "AA:BB:CC:DD:EE:FF",
+      "ESSID"    : "HomeNetwork",
+      "PSK"      : "mypassword123",
+      "Method"   : "Aircrack-ng (Dictionary)",
+      "Timestamp": "2026-03-20T09:15:00.123456"
+    }
+
+  captures/<ESSID>_<BSSID>_<Timestamp>/
+  --------------------------------------
+  A folder created for each target during Phase 3.
+  Contains the raw packet capture file (handshake-01.cap).
+  These files can be used later with hashcat or other tools.
+
+
+================================================================================
+9. TROUBLESHOOTING
+================================================================================
+
+  PROBLEM : "mg-fi must be run with sudo privileges."
+  FIX     : Run the command as:  sudo python3 main.py
+
+  PROBLEM : "No wireless interfaces found."
+  FIX     : Plug in a compatible USB wireless adapter.
+            Check with:  iw dev   or   ip link show
+
+  PROBLEM : airodump-ng produces no results after 60 seconds.
+  FIX     : Make sure your adapter is in monitor mode.
+            Try stopping NetworkManager:  sudo systemctl stop NetworkManager
+
+  PROBLEM : Handshake not captured after 5 minutes.
+  FIX     : There may be no active clients to deauthenticate.
+            Move closer to the target or wait for a client to connect.
+
+  PROBLEM : Cracking finds no password.
+  FIX     : The password is not in your wordlist. Try rockyou.txt or a
+            larger custom wordlist.
+
+  PROBLEM : Internet is down after using mg-fi.
+  FIX     : Run cleanup manually:
+              sudo airmon-ng stop wlan0mon
+              sudo systemctl restart NetworkManager
+
+  PROBLEM : "bully: command not found" or similar.
+  FIX     : Install the missing tool:
+              sudo apt install bully reaver hashcat hcxtools
+
+  PROBLEM : aireplay-ng fails with "No such BSSID available".
+  FIX     : Your adapter may not support injection. Test with:
+              sudo aireplay-ng --test wlan0mon
+
+
+================================================================================
+10. FREQUENTLY ASKED QUESTIONS
+================================================================================
+
+  Q: Does mg-fi work on Windows?
+  A: No. It requires Linux system tools (aircrack-ng suite, iw, ip link)
+     that are only available on Linux. Use Kali Linux or Ubuntu.
+
+  Q: My adapter is not being detected. What do I do?
+  A: Verify it is visible to the system:  lsusb   or   iw dev
+     Not all adapters support monitor mode. A recommended adapter is the
+     Alfa AWUS036ACS or any adapter using the rtl8812au chipset.
+
+  Q: Can I run mg-fi inside a virtual machine?
+  A: Yes, but you MUST pass the USB wireless adapter through to the VM
+     (not use the host's built-in Wi-Fi). In VirtualBox: Devices >
+     USB > select your adapter.
+
+  Q: The scan shows networks but none show a PWR value.
+  A: Some drivers report power as 0 or empty. The network is still
+     real — power display depends on driver support.
+
+  Q: Can I add my own passwords to mg_pass.txt?
+  A: Yes. Open mg_pass.txt in any text editor and add one password
+     per line. Save the file and re-run mg-fi.
+
+  Q: How do I stop the tool safely mid-run?
+  A: Press Ctrl+C during any attack phase. Choose [e] Exit & cleanup
+     from the menu. This will safely restore your network adapter.
+
+  Q: Where are captured handshakes stored?
+  A: In the captures/ folder inside the mg-fi directory, in a
+     subfolder named after the target: ESSID_BSSID_Timestamp/
+
+================================================================================
+                        END OF MANUAL — mg-fi v1.0.0
+================================================================================
