@@ -76,7 +76,7 @@ sudo apt install aircrack-ng bully reaver hashcat hcxtools -y
 ### 3. Install Python dependency
 
 ```bash
-pip install rich
+pip install rich --break-system-packages
 ```
 
 ### 4. Verify the wordlist exists
